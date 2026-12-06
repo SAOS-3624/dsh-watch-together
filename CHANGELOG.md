@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.3.8] - 2026-12-06
+
+### Added — 弹幕的"迟到"阈值可配：`danmakuLateMs`（see-now #82 第 3 条）
+
+以前写死 `now - at > 5000` 就丢。**外部写入方通常是"算好了再写"**（倒计时、进度播报），
+5 秒很紧。现在 `~/.dsh/watch-window.json` 里可以写：
+
+```json
+{ "danmakuLateMs": 15000 }
+```
+
+- 默认仍是 **5000ms**，行为不变；
+- `0` = 不按时间丢（只要窗开着就一直飘）；
+- 坏值 / 读不到配置 → 回落到 5000，不会因为一个坏文件把弹幕全关了。
+
+只影响**弹幕**：气泡从来不按时间丢，迟到的消息照样进消息区。
+
+### Added — 消息的 `src` 来源标记原样透传（see-now #82 第 2 条）
+
+`chat.jsonl` 的行里如果带 `src`（外部脚本给自己起的名字，如 `ticker`），窗口**不渲染**它，
+只保留在消息字典里。去重键仍是 `(role, text, at)` —— `src` 不参与，"同一个写入方重发同一条"
+不该变成两遍。
+
+### Docs — `window_protocol.py` 头注释说清了是哪个包的 `window-protocol.js`
+
+原文只写文件名，装 see-now 的人会去自己包里找（那里没有这个文件）。现在写明是
+`dsh-watch-together/src/window-protocol.js`，并指出 see-now 侧的对等实现是
+`dsh-see-now/src/window.js` 的 `acceptWindowProtocol()`。
+
 ## [0.3.7] - 2026-11-25
 
 ### Fixed — 单 C 盘机器上点 🎤 完全没反应（#66）
