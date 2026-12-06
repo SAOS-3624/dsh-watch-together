@@ -232,6 +232,8 @@ export async function execute(ctx, args, {
       // 段长 / 阶梯 / 余量 / 提前量交给循环：之后它自己往前滚、自己补建。
       // **lead 必须传**：钟和 watch-run 用的必须是同一个提前量，否则"说好的时间点"会差一截。
       segment, ramp, lookahead, depth, speakEvery, refillBelow, lead: args.lead,
+      // 空闲自关也要跟着参数走（以前只有阻塞那条路认它）
+      idleTimeoutSec: args.idleTimeoutSec,
       // 字幕轨的两个旋钮：`transcriptTrack:false` 整条关掉；`feedTranscriptLeadMs`
       // 是"字幕好了先等多久，等不到画面就先喂台词"，默认 0（字幕一到就喂）。
       transcriptTrack: args.transcriptTrack !== false,

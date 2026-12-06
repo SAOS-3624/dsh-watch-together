@@ -18,6 +18,7 @@
  * 否则是 `{ input, resolved }`。**判据只看 ok**。
  */
 
+import { clampMaxWaitSec } from './batches.js';
 import { fileUrlToPath, hasDebugPort, looksLikeVideoUrl } from 'dsh-video-storyboard/browser-time';
 import { chatWatcherShared, enterChatWait, sleepWithChat } from './interrupt.js';
 import { readPositionOrNull } from './watch-browser.js';
@@ -146,7 +147,7 @@ export async function resolveWatchSource({ input: given, args, readBrowser, brow
   // 显式 `waitForVideo: true` 仍然是 120 秒：那种情况是模型已经跟用户说过"我在等"。
   const autoWait = !given && args.waitForVideo !== false;
   if (!input && (args.waitForVideo === true || autoWait)) {
-    const cap = Math.min(600, Math.max(10, Number(args.maxWaitSec) || (autoWait ? 20 : 120)));
+    const cap = clampMaxWaitSec(args.maxWaitSec, autoWait ? 20 : 120);
     const deadline = Date.now() + cap * 1000;
     const tWait = Date.now();
     // 等用户开视频这段时间，这条插话通道归等待者（见 interrupt.js 的 chatWaiters）

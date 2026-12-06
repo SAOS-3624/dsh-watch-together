@@ -150,3 +150,22 @@ export function windowFor(plan, pos, lookahead = 300) {
   }
   return out;
 }
+
+
+/**
+ * `maxWaitSec` 的**唯一夹取口径**：5–600 秒。
+ *
+ * 为什么必须有这一份：以前三处等待各写一套 —— `watch-modes` 封顶 900、`watch-run` 封顶 600、
+ * `watch-source` 用 10 起步 —— 而 `tool-spec` 对外承诺的是 "capped at 600"。
+ * 结果 `waitUntil` 能等 15 分钟，模型以为自己按契约在等 10 分钟。
+ *
+ * @param {unknown} value 调用方传的值（可能 undefined / 字符串 / NaN）
+ * @param {number} fallback 没传或非法时用多少秒
+ * @returns {number} 夹到 [5, 600] 的整数秒
+ */
+export function clampMaxWaitSec(value, fallback) {
+  const n = Number(value);
+  const base = Number.isFinite(n) && n > 0 ? n : Number(fallback);
+  const safe = Number.isFinite(base) && base > 0 ? base : 300;
+  return Math.min(600, Math.max(5, Math.round(safe)));
+}

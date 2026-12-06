@@ -28,7 +28,7 @@
 
 import { spawn } from 'node:child_process';
 import { closeSync, openSync } from 'node:fs';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,12 +63,23 @@ function readConfig() {
   }
 }
 
-/** 写一个键进配置（只合并不覆盖：`window.py` 也往这个文件写 geometry） */
+/**
+ * 写一个键进配置（只合并不覆盖：`window.py` 也往这个文件写 geometry）。
+ *
+ * **必须原子**：窗口进程每 250ms 读一次这个文件，`writeFileSync` 的中间态
+ * （截断到 0 字节 / 半份 JSON）会被它读成 `{}` —— 然后窗口拿空配置把 geometry、
+ * name、hidden 全按默认重写一遍。先写 `.tmp` 再 `renameSync`，读的一方要么看到旧的、
+ * 要么看到新的，没有"半份"。
+ */
 function patchConfig(patch, drop = []) {
   try {
     const cfg = { ...readConfig(), ...patch };
     for (const key of drop) delete cfg[key];
-    writeFileSync(windowConfigPath(), `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
+    const path = windowConfigPath();
+    const tmp = `${path}.${process.pid}.tmp`;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(tmp, `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
+    renameSync(tmp, path);
     return true;
   } catch {
     return false;

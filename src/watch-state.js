@@ -8,7 +8,7 @@
  * 台词队列怎么增删是那边的事 —— 两边都调 loadWatch/saveWatch，但互不了解对方写了什么。
  */
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { cacheDir } from 'dsh-video-storyboard/cache';
@@ -153,25 +153,71 @@ export async function clearHungUp(env = process.env) {
 }
 
 export async function loadWatch(env = process.env) {
+  const path = watchPath(env);
+  let text;
   try {
-    const state = JSON.parse(await readFile(watchPath(env), 'utf8'));
+    text = await readFile(path, 'utf8');
+  } catch {
+    return {};                        // 没有这个文件（第一次用）：正常
+  }
+  try {
+    const state = JSON.parse(text);
     // 读进来时顺手把"整条 URL 当键"的老会话并到新键上（一次性、幂等）
     if (migrateKeys(state)) await saveWatch(state, env);
     return state;
   } catch {
+    /**
+     * **解析失败不能直接返回 `{}`**：以前这里把"文件读到一半 / 被另一个进程写坏"
+     * 和"还没有这个文件"当成同一件事，后果是下一次 `saveWatch` 用空状态覆盖回去
+     * —— 一整场的台词位置、挂断记录当场没了，而且没有任何提示。
+     *
+     * 现在的做法：把坏文件挪到 `.broken-<时间戳>`（不删，用户/我们还能捞），再返回空。
+     * 挪不动（只读盘/权限）就返回空但**不覆盖**，交给上层在日志里说一句。
+     */
+    const aside = `${path}.broken-${Date.now()}`;
+    try {
+      await rename(path, aside);
+      console.error(`[watch-state] watch.json 解析失败，已挪到 ${aside}（原文件保留）`);
+    } catch { /* 挪不动就算了，至少别把它覆盖掉 */ }
     return {};
   }
 }
 
-export async function saveWatch(state, env = process.env) {
-  try {
+/**
+ * 进程内串行化：所有写盘排成一队。
+ *
+ * Node 是单线程，但 `await writeFile` 之间会让出事件循环 —— `dueLine`（每 2s）和
+ * 用户动作（挂断/改位置）各自「读-改-写」一遍，交错时后写的覆盖先写的。
+ * 排队只能防"同时写同一个文件"，防不了"两次读-改-写交替"（那要在调用层加锁），
+ * 但配合原子 replace 已经把"写坏/半份"这条路堵死了。
+ */
+let writeChain = Promise.resolve();
+
+export function saveWatch(state, env = process.env) {
+  /**
+   * **路径在入口就定死**，不能等队列排到再算。
+   *
+   * 排队之后执行会晚一个 microtask；调用方传的常是 `process.env`（默认参数），
+   * 而测试/多环境会在两次调用之间改 `DSH_VIDEO_CACHE_DIR` —— 那时再 `watchPath(env)`
+   * 读到的是**新的**值，这份状态就写进别人的目录里了（实测：全量并行跑时，
+   * "关窗要留说明"那条偶发红，单独跑永远绿）。
+   */
+  const path = watchPath(env);
+  const dir = cacheDir(env);
+  const run = async () => {
     // 只留最近 20 个源：不然看几十部片子之后这个文件会无限长
     const keys = Object.keys(state).sort((a, b) => (state[b]?.at ?? 0) - (state[a]?.at ?? 0));
     const pruned = {};
     for (const k of keys.slice(0, 20)) pruned[k] = state[k];
-    await mkdir(cacheDir(env), { recursive: true });
-    await writeFile(watchPath(env), JSON.stringify(pruned), 'utf8');
-  } catch { /* 存不下就算了，最多重启后重算一段 */ }
+    await mkdir(dir, { recursive: true });
+    // **原子写**：先写 `.tmp` 再 rename。直接 writeFile 的中间态（截断到 0 字节、
+    // 写了半份 JSON）会被另一个进程读到，而那个"读到"就是上面说的清空事故。
+    const tmp = `${path}.${process.pid}.tmp`;
+    await writeFile(tmp, JSON.stringify(pruned), 'utf8');
+    await rename(tmp, path);
+  };
+  writeChain = writeChain.then(run, run).catch(() => { /* 存不下就算了，最多重启后重算一段 */ });
+  return writeChain;
 }
 
 

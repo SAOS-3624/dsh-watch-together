@@ -25,7 +25,7 @@ import { markMaterial, materialNote, materialState } from './watch-material.js';
 import { speechEvents } from './speech-bus.js';
 import { appendChat, appendSpoken } from './chat.js';
 import { describeLatency, aheadSeconds, loadLatency, recordLatency } from './latency.js';
-import { DEFAULT_LOOKAHEAD, DEFAULT_SEGMENT, makePlan, windowFor } from './batches.js';
+import { clampMaxWaitSec, DEFAULT_LOOKAHEAD, DEFAULT_SEGMENT, makePlan, windowFor } from './batches.js';
 import { raceChat, sleepWithChat, chatWatcherShared, enterChatWait } from './interrupt.js';
 import { probeBrowser, readBrowserPosition } from 'dsh-video-storyboard/browser-time';
 import { boardOptions, charsForDetail } from 'dsh-video-storyboard/board';
@@ -637,8 +637,8 @@ export async function runWatchPass(args, deps) {
     // 真要阻塞了 → 把输入框支起来（第一次会起服务 + 开悬浮窗，之后是空操作）。
     // **放在这里而不是工具入口**：没视频、没到阻塞就没必要弹窗。
     await Promise.resolve(prepareWait?.()).catch(() => {});
-    const capSec = Math.min(600, Math.max(5, Number(args.maxWaitSec)
-      || Math.round(idleMs / 1000)));
+    // 和 waitUntil / waitForVideo 共用同一个夹取口径（5–600）
+    const capSec = clampMaxWaitSec(args.maxWaitSec, Math.round(idleMs / 1000));
     const deadline = Date.now() + capSec * 1000;
     let lastSeenPos = cursor;
     let lastMoveAt = Date.now();

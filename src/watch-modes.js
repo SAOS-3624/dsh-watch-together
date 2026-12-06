@@ -11,6 +11,7 @@
  * 三者的共同点：**用条件阻塞，而不是定时器**。返回 null 表示"这一轮不是这几种模式"。
  */
 
+import { clampMaxWaitSec } from './batches.js';
 import { consumeLine, dueLine, hasLine, loadWatch, saveWatch, sessionKey } from './watch.js';
 import { mmss } from './time.js';
 import { readPositionOrNull } from './watch-browser.js';
@@ -49,7 +50,8 @@ export async function runWatchMode({ args, input, plan, browserPort, readBrowser
   //   waitUntil    : 等到播放进度到某个秒数（用来在下一段之前核对时间）
   //   waitForRefill: 等到台词库存低于 refillBelow 段（用来知道"该看下一段了"）
   if (args.waitUntil !== undefined || args.waitForRefill === true) {
-    const capSec = Math.min(900, Math.max(5, Number(args.maxWaitSec) || 300));
+    // 封顶 600 是 tool-spec 对外的承诺（以前这里写 900，waitUntil 能等 15 分钟）
+    const capSec = clampMaxWaitSec(args.maxWaitSec, 300);
     const deadline = Date.now() + capSec * 1000;
     const below = Math.max(1, Number(args.refillBelow) || 2);
     let last = null;

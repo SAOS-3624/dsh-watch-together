@@ -344,6 +344,12 @@ export function startWatchLoop({
   // 于是 `lead: 30` 只在 watch-run 那条路上生效，钟这边照样按 15 秒触发 ——
   // 同一个参数两套口径，是"说好的时间点对不上"这类现象的来源。
   lead = WATCH_LEAD,
+  /**
+   * 位置不动多久算"人走了"。**必须由调用方传**（和 `lead` 同一个道理）：
+   * `tool-spec` 写着 "Applies to the blocking wait and to the background loop"，
+   * 但循环这边以前只有写死的 `2 × 段长` —— 传 `idleTimeoutSec: 120` 只有阻塞那条路生效。
+   */
+  idleTimeoutSec = null,
   // 段缓存（可选）：只用于 `statusOnly` 里报"缓存里已有几段"，不参与任何决策
   cache = null,
   // TTS / 窗口接口可注入（handler 传 api.tts / api.window）；
@@ -891,7 +897,9 @@ export function startWatchLoop({
       //    得靠这个判定它走开了。读不到（stale/unknown）是另一条路（先问一次再停表），别在这儿抢。
       {
         const estIdle = estimate(loop.anchor, tNow);
-        const idleMs = Math.max(60_000, 2 * Number(plan.segment) * 1000);
+        const idleMs = Number(idleTimeoutSec) > 0
+          ? Number(idleTimeoutSec) * 1000
+          : Math.max(60_000, 2 * Number(plan.segment) * 1000);
         // 只在"位置已知且新鲜"时判空闲：刚刷到的在播读数（recent-refresh）或暂停读数（paused）。
         // 两者位置都是真值、只是没动；读不到（stale/unknown）交给下面的 position-unknown 处理。
         if (Number.isFinite(estIdle.pos) && estIdle.confidence === 'fresh'

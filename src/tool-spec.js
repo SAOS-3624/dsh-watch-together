@@ -10,6 +10,7 @@
  */
 
 import { DEFAULT_SEGMENT } from './batches.js';
+import { WATCH_LEAD } from './watch-state.js';
 
 export const WATCH_TOOL_NAME = 'watch_together';
 
@@ -488,7 +489,7 @@ export function validateWatchArgs(args) {
   // 这里必须和 handler / batches 的默认段长一致：默认是 300，不是 120。
   // 写 120 会把合法的 lead:150（默认段长 300 时完全没问题）误判成非法。
   const seg = args?.segment ?? DEFAULT_SEGMENT;
-  const lead = args?.lead ?? 15;
+  const lead = args?.lead ?? WATCH_LEAD;
   if (lead >= seg) problems.push('lead must be smaller than segment, otherwise every call delivers immediately');
   if (args?.cells !== undefined && (!Number.isInteger(args.cells) || args.cells < 1 || args.cells > 9)) {
     problems.push('cells must be an integer 1..9');

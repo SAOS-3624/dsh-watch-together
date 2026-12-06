@@ -1,5 +1,51 @@
 # Changelog
 
+## [0.3.9] - 2026-12-06
+
+### Fixed — `watch.json` 的读写在长会话里会静默清空
+
+`saveWatch()` 直接 `writeFile`（非原子），`loadWatch()` 把"解析失败"和"还没有这个文件"
+当成同一件事返回 `{}` —— 读到一次半份文件，下一次写回就用空状态覆盖，**整场的台词位置和
+挂断记录当场没了**，而且没有任何提示。现在：写盘走 `.tmp` + `rename` 并串行排队；
+解析失败把文件挪到 `watch.json.broken-<ts>`（保留证据），不再静默吞掉。
+
+⚠️ 写盘队列的路径在**入口**就定死（不是排到时再算）：调用方常传 `process.env`，
+排队期间 env 被改（测试、多环境）会把状态写进别人的目录。
+
+### Fixed — 每发一条消息就多一条永不停 250ms 轮询链
+
+`_send()` 里 `after(40, self._poll_chat)`，而 `_poll_chat` 末尾还会自排一拍 ——
+发 10 条就是 11 条链各自做一次配置解析 + 几个 stat，越聊越卡。改成一次性 `_poll_chat_once()`。
+
+### Fixed — `ChatFeed.poll()` 会把末尾半行吃掉（用户消息偶发丢失）
+
+写入方是"append 一行"，读的这一刻那一行可能只写了一半：旧代码 parse 失败就 `continue`，
+而位置已经越过它 → 那条消息**永久丢失**，表现是"我在窗里说话，它没反应"。
+现在二进制读 + 把不完整尾巴退回未读位置，下一拍重读。
+
+### Fixed — 后台钟不认 `idleTimeoutSec`
+
+`tool-spec` 写着 "Applies to the blocking wait **and to the background loop**"，
+但循环这边只有写死的 `2 × 段长`。现在两条路都走同一个参数。
+
+### Changed — 三个数字各收敛到一处
+
+- 提前量 `lead`：`bin/watch.mjs` 的 `const LEAD = 15` 与 `tool-spec` 的 `?? 15` 都改成 `WATCH_LEAD`。
+- `maxWaitSec`：`waitUntil` 以前封顶 **900 秒**（而契约写 600），另两处是 600/10 起步 ——
+  统一成 `batches.clampMaxWaitSec()`（5–600）。
+- 聊天端口：`bin/watch.mjs` 里又写死了一个 `9377`，改用 `DEFAULT_CHAT_PORT`。
+
+### Changed — 每拍只转一次灰度
+
+`text.adapt(frame)` 与 `_adapt_bar(frame)` 各自 `frame.convert("L")` 一次整窗
+（2560×1600、各 8Hz）—— 现在同一拍共用一份惰性灰度，谁真要用才转。
+
+### Removed
+
+- `window.py` 的 `_apply_shapes()`（零调用，`_draw_feed` 里已内联同一件事）。
+- `TextLayer.draw()` 的 `max_width` 参数与它自带的那套按字符折行（全仓库没有调用方传它；
+  折行统一由 `_fit_lines` / `_clip_text` 做）。
+
 ## [0.3.8] - 2026-12-06
 
 ### Added — 弹幕的"迟到"阈值可配：`danmakuLateMs`（see-now #82 第 3 条）

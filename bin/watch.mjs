@@ -45,6 +45,7 @@ import { checkBiliLogin, fetchRemoteSubtitles } from 'dsh-video-storyboard/subti
 import { runStoryboard, formatManifest } from 'dsh-video-storyboard/pipeline';
 import { boardOptions, charsForDetail } from 'dsh-video-storyboard/board';
 import { DEFAULT_LOOKAHEAD, makePlan, windowFor } from '../src/batches.js';
+import { WATCH_LEAD } from '../src/watch-state.js';
 import {
   DEFAULT_CHAT_PORT, appendAssistantSay, appendChat, attachSpeechToChat, chatAlive, chatFile,
   startChatServer,
@@ -1160,7 +1161,7 @@ async function cmdReply(text) {
   return 0;
 }
 
-const CHAT_PORT = 9377;
+const CHAT_PORT = DEFAULT_CHAT_PORT;   // 端口只有 settings/config.js 一处定义（以前这里又写死 9377）
 const PENDING = `${OUT}/pending.json`;
 const QUIET = `${OUT}/quiet-until.json`;
 
@@ -1503,7 +1504,7 @@ async function cmdCue(json, args = []) {
   // 让模型去看下一段。节奏和 video_watch 的阻塞交付完全一致，一段只醒一次。
   // max-wait 仍可显式覆盖（调试、或想让模型提前回来时用）。
   const plan = makePlan({});
-  const LEAD = 15;
+  const LEAD = WATCH_LEAD;   // 和插件侧同一个数（watch-state.js），别再写一个字面量
   // 交付点也要按视频时长截断，否则 5 分 30 秒的片子会算出"05:45 再回头"这种等不到的时刻
   const durCap = Number.isFinite(s0?.dur) && s0.dur > 0 ? s0.dur : Infinity;
   const now0 = s0?.pos ?? 0;
