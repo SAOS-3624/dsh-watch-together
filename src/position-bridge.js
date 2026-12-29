@@ -20,12 +20,16 @@
  * 读的人不会读到半截 JSON。
  */
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { cacheDir } from 'dsh-video-storyboard/cache';
 
 export const BRIDGE_FILE = 'position.json';
+
+/** 同进程并发写同一份文件时各用各的临时文件，避免互相截断/rename 抢跑 */
+let tmpSeq = 0;
+const tmpName = (target) => `${target}.${process.pid}.${++tmpSeq}.tmp`;
 /**
  * 扩展"我还活着"的心跳文件。
  *
@@ -91,12 +95,14 @@ export async function writeBridge(raw, { env = process.env, now = Date.now(), di
   if (!sample) return null;
   const base = dir ?? cacheDir(env);
   const target = join(base, BRIDGE_FILE);
+  const tmp = tmpName(target);
   try {
     await mkdir(base, { recursive: true });
-    const tmp = `${target}.tmp`;
     await writeFile(tmp, JSON.stringify(sample), 'utf8');
     await rename(tmp, target);   // rename 是原子的：读的人要么看到旧值，要么看到新值
-  } catch { /* 落不下盘也不影响本次值：HTTP 那边已经拿到了 */ }
+  } catch {
+    await unlink(tmp).catch(() => {});   // 落不下盘也不影响本次值：HTTP 那边已经拿到了
+  }
   return sample;
 }
 
@@ -139,12 +145,15 @@ export async function writeHello(raw, { env = process.env, now = Date.now(), dir
     at: now,
   };
   const base = dir ?? cacheDir(env);
+  const target = join(base, HELLO_FILE);
+  const tmp = tmpName(target);
   try {
     await mkdir(base, { recursive: true });
-    const target = join(base, HELLO_FILE);
-    await writeFile(`${target}.tmp`, JSON.stringify(sample), 'utf8');
-    await rename(`${target}.tmp`, target);
-  } catch { /* 存不下不影响任何事 */ }
+    await writeFile(tmp, JSON.stringify(sample), 'utf8');
+    await rename(tmp, target);
+  } catch {
+    await unlink(tmp).catch(() => {});   // 存不下不影响任何事
+  }
   return sample;
 }
 

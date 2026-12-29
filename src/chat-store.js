@@ -292,15 +292,41 @@ export function makeChatWatcher(env = process.env) {
     const n = Number(m?.at);
     return Number.isFinite(n) ? n : null;
   };
-  let lastAt = 0;
-  for (const m of readChat(env)) {          // 一个进程只全量读这一次，之后都是增量
-    const t = stamp(m);
-    if (m?.role === 'user' && t !== null && t > lastAt) lastAt = t;
-  }
-
+  /**
+   * 基线必须**来自与 offset 同一份字节快照**：悬浮窗是另一个进程，随时往文件 append。
+   * 以前先 readChat 整份文件、再 statSync 拿 offset —— 这中间新追加的消息会被算进
+   * lastAt，drain 时又因为 `t <= lastAt` 被跳过，永久丢失；只调换两者顺序也有同样的窗口
+   * （stat 之后、readChat 之前追加的消息仍会被基线吃掉）。
+   *
+   * 做法：一次 readFileSync 拿快照，只取前 size 字节；如果结尾正好停在一个没写完的
+   * 半行（不是合法 JSON），就把 offset 退到上一行行首，让 drain 之后把整行读进来，
+   * 绝不把半行当基线、也不丢半行。
+   */
   let offset = 0;                           // 已经读到第几个字节
   let carry = '';                           // 上次没读完的半行
-  try { offset = statSync(file).size; } catch { offset = 0; }
+  let lastAt = 0;
+  try {
+    const size = statSync(file).size;
+    if (size > 0) {
+      const snap = readFileSync(file);
+      let buf = snap.length > size ? snap.subarray(0, size) : snap;
+      const nl = buf.lastIndexOf(0x0a);
+      if (size > 0 && buf.length > 0 && buf[buf.length - 1] !== 0x0a) {
+        const tail = buf.subarray(nl + 1).toString('utf8').trim();
+        let complete = false;
+        if (tail) { try { JSON.parse(tail); complete = true; } catch { /* 半行 */ } }
+        if (!complete) buf = nl >= 0 ? buf.subarray(0, nl + 1) : Buffer.alloc(0);
+      }
+      offset = buf.length;
+      for (const line of buf.toString('utf8').split('\n')) {
+        if (!line.trim()) continue;
+        let m = null;
+        try { m = JSON.parse(line); } catch { continue; }
+        const t = stamp(m);
+        if (m?.role === 'user' && t !== null && t > lastAt) lastAt = t;
+      }
+    }
+  } catch { offset = 0; lastAt = 0; }
   /** 还有哪些用户消息没被报出去（按 at 升序） */
   const pending = [];
 

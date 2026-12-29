@@ -319,7 +319,9 @@ export async function runWatchPass(args, deps) {
     segment: Number(args.segment) > 0 ? Number(args.segment) : DEFAULT_SEGMENT,
     ramp: args.ramp === undefined ? null : args.ramp,
   });
-  const lead = args.lead !== undefined ? Number(args.lead) : WATCH_LEAD;
+  const lead = args.lead !== undefined && args.lead !== null && Number.isFinite(Number(args.lead))
+    ? Math.max(0, Number(args.lead))
+    : WATCH_LEAD;
   // 余量：进入阻塞前要备好的时长（秒）。默认 5 分钟，和循环用的是同一个口径。
   const lookahead = args.lookahead === undefined
     ? DEFAULT_LOOKAHEAD
@@ -328,7 +330,7 @@ export async function runWatchPass(args, deps) {
 
   // ---- 0. 源：没给 input 就从浏览器里那个 <video> 所在的页面反推
   const src = await resolveWatchSource({
-    input: args.input, args, readBrowser, browserPort,
+    input: args.input, args, readBrowser, browserPort, signal,
   });
   // `ok: false` 是"这次调用到此为止"的完整结果（没视频 / 等超时）
   if (src.ok === false) return src;
@@ -642,6 +644,10 @@ export async function runWatchPass(args, deps) {
     const deadline = Date.now() + capSec * 1000;
     let lastSeenPos = cursor;
     let lastMoveAt = Date.now();
+    // 读不到浏览器时的兜底外推：必须从**最后一次真读数**起算，不能把累计已等时间反复加到
+    // 上一次结果上（那样会按平方加速，几拍就冲到交付点）。没有真读数时以起始 cursor 为基准。
+    let fallbackPos = cursor;
+    let fallbackAt = Date.now();
     // 外部聊天框：宿主输入框在阻塞期间不会把话送到这里（实测事后补写），
     // 但 chat.jsonl 是我们自己 append 的，写盘即时 —— 这是唯一"边等边能听见"的通道。
     // 用**共享**的那个：每次等待都新建的话，模型思考期间用户说的话
@@ -676,12 +682,23 @@ export async function runWatchPass(args, deps) {
             break;
           }
         }
-        const posNow = np ? np.pos : (Number.isFinite(cursor) ? cursor + waitedSec : null);
+        const npPos = np && Number.isFinite(Number(np.pos)) ? Number(np.pos) : null;
+        if (npPos !== null) {
+          fallbackPos = npPos;
+          fallbackAt = Date.now();
+        }
+        const posNow = npPos !== null
+          ? npPos
+          : (Number.isFinite(fallbackPos)
+            ? fallbackPos + Math.max(0, Date.now() - fallbackAt) / 1000
+            : null);
         if (posNow !== null) {
           cursor = posNow;
           // 按真实经过时间算，不按"每拍 +2 秒"——轮询频率改了，拍数就不等于秒数
           waitedSec = +((Date.now() - tWaitStart) / 1000).toFixed(1);
-          const nd = deliveryState({ cursor, segment: segStart, size, lead });
+          // **必须用 leadEff**：进入等待时就是按「lead + 本机标定提前量」算的 due，
+          // 等待循环里退回裸 lead 会让实际唤醒比约定晚一整个标定量。
+          const nd = deliveryState({ cursor, segment: segStart, size, lead: leadEff });
           // 同一段已经交过一次就别再交：用户刚看完 00:00–01:00，
           // 再等到 00:59 把同一段塞给他一次，看起来像卡住了。
           if (nd.due) {

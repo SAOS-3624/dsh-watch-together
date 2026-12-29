@@ -217,10 +217,15 @@ export function openFloatingWindow({ log = null, force = false } = {}) {
 
   let lastErr = null;
   for (const python of pythonCandidates(cfg)) {
+    let errFd = 'ignore';
+    const closeErrFd = () => {
+      if (typeof errFd !== 'number') return;
+      try { closeSync(errFd); } catch { /* 已关 */ }
+      errFd = 'ignore';
+    };
     try {
       // **stderr 必须留下来**：以前是 `stdio:'ignore'`，窗口一崩（Python traceback）
       // 就什么都没有，只能看到"进程没了"。现在追加进 `<DSH_HOME>/watch-window.log`。
-      let errFd = 'ignore';
       try {
         errFd = openSync(logPath(), 'a');
       } catch { /* 打不开日志就还是丢掉 */ }
@@ -230,16 +235,27 @@ export function openFloatingWindow({ log = null, force = false } = {}) {
         // 别弹控制台窗口；不 detach 的话关掉宿主会把窗口一起带走（我们要它独立活着）
         windowsHide: true,
       });
-      if (typeof errFd === 'number') {
-        child.on('exit', () => { try { closeSync(errFd); } catch { /* 已关 */ } });
+      child.on('error', (e) => {
+        lastErr = e;
+        closeErrFd();
+        log?.(`[widget] ${python} failed: ${e?.message ?? e}`);
+      });
+      if (!child.pid) {
+        // 解释器不存在 / 没权限时 spawn 不会同步抛，而是给一个 pid 为空的 ChildProcess，
+        // 错误在下一拍才 emit。以前这里直接当成功返回，还往 pid 文件写空串 ——
+        // 于是第一个候选（Windows 上常是 pythonw.exe）缺失时，后面的 python.exe 永远轮不到。
+        closeErrFd();
+        lastErr = new Error(`${python} could not be started`);
+        continue;
       }
-      child.on('error', (e) => { lastErr = e; log?.(`[widget] ${python} failed: ${e?.message ?? e}`); });
+      child.on('exit', closeErrFd);
       child.unref?.();
       try {
-        writeFileSync(pidPath(), String(child.pid ?? ''), 'utf8');
+        writeFileSync(pidPath(), String(child.pid), 'utf8');
       } catch { /* 写不了 pid 只是会多开一次 */ }
       return { ok: true, script, python };
     } catch (e) {
+      closeErrFd();
       lastErr = e;
     }
   }

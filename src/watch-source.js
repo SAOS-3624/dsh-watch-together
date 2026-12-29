@@ -111,7 +111,7 @@ async function noVideoResult({ reason, browserPort, waitedSec = null, extra = ''
   };
 }
 
-export async function resolveWatchSource({ input: given, args, readBrowser, browserPort }) {
+export async function resolveWatchSource({ input: given, args, readBrowser, browserPort, signal = null }) {
   let input = given;
   let resolved = null;
   let stale = null;
@@ -153,8 +153,10 @@ export async function resolveWatchSource({ input: given, args, readBrowser, brow
     // 等用户开视频这段时间，这条插话通道归等待者（见 interrupt.js 的 chatWaiters）
     const leaveChatWait = enterChatWait();
     try {
-      while (Date.now() < deadline) {
+      // 宿主取消（用户按停止）必须能掐断等待：否则 waitForVideo 会挂满 120 秒。
+      while (Date.now() < deadline && !signal?.aborted) {
         const hit = sourceOf(await readPositionOrNull(readBrowser, browserPort));
+        if (signal?.aborted) break;
         if (hit) {
           ({ input, resolved } = hit);
           break;
@@ -162,6 +164,8 @@ export async function resolveWatchSource({ input: given, args, readBrowser, brow
         // 等用户开视频这段时间最长两分钟，**干等最没意义** —— 顺手看着聊天框，
         // 用户随时可以插一句（比如"我找不到那个片"），立刻就能回他。
         const said = await sleepWithChat(300, { watcher: chatWatcherShared(), everyMs: 150 });
+        // 睡的时候被取消：按取消收工，别把同时到的插话当成结果交出去
+        if (signal?.aborted) break;
         // **这条返回以前没有 `text`**：调用方把它原样交给宿主，而 output.schema 里
         // `text` 是必填 —— 于是"等视频时用户插话"会得到一个不合格的结果，
         // 模型那边看到的是工具报错，用户看到的是"我说了话它没反应"。
@@ -180,6 +184,16 @@ export async function resolveWatchSource({ input: given, args, readBrowser, brow
       }
     } finally {
       leaveChatWait();
+    }
+    if (!input && signal?.aborted) {
+      return {
+        ok: false,
+        reason: 'stopped',
+        input: null,
+        resolved: null,
+        text: '[stopped] 等视频的这一轮被取消了（宿主中断）。要接着陪看就再调一次 watch_together。',
+        images: [],
+      };
     }
     if (!input) {
       return noVideoResult({

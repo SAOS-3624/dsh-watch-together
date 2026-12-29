@@ -208,7 +208,11 @@ export async function execute(ctx, args, {
   // **有没有人接声音不影响这里**：循环里只在有订阅者时才把台词交出去（见 voice.js），
   // 没订阅者就照旧叫醒模型，两条路都不需要核心自带引擎。
   const canLoop = Boolean(sessionId) && !signal?.aborted;
-  if (args.loop !== false && canLoop && Number.isFinite(r.cursor)) {
+  // **这一轮明确失败/被停掉时不许再起钟**：换片（video-changed）、建图失败、等待被关窗/取消
+  // 都已经主动停表或本来就该收工；`pass()` 里仍带着 cursor，单看 cursor 会把旧片的循环
+  // 原地重新拉起来（把刚停掉的 stopWatchLoop 撤销）。
+  const shouldLoop = r.ok !== false && !r.stopped && !r.paused;
+  if (args.loop !== false && canLoop && shouldLoop && Number.isFinite(r.cursor)) {
     const size = r.size ?? 120;
     // 余量按**时间**算（默认 5 分钟）：开头段短就多备几段。
     // 以前固定"两段"，在 1/2/3 分钟的阶梯上最前面只等于 2 分钟 —— 不够保险。

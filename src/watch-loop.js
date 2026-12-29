@@ -295,6 +295,8 @@ export function loopStatus() {  const est = loop.anchor ? estimate(loop.anchor) 
 export function stopWatchLoop(reason = 'stopped') {
   loop.ticker?.dispose();
   loop.ticker = null;
+  // 作废在飞的 tick / build / transcribe：dispose 只拦下一拍，已经 await 中的那一拍还会醒过来。
+  loop.gen = (Number(loop.gen) || 0) + 1;
   if (loop.active) loop.log(`[watch] loop stopped (${reason})`);
   loop.active = false;
   loop.lastReason = reason;
@@ -410,18 +412,21 @@ export function startWatchLoop({
    */
   const SCHEDULED_AHEAD_SEC = 60;
   const scheduledKeys = new Set();
-  async function announceScheduled(pos) {
+  async function announceScheduled(pos, gen = null) {
     if (listeners() === 0 || typeof tts.scheduled !== 'function' || !Number.isFinite(pos)) return;
-    const lines = await upcomingLines(loop.input, {
+    const inputNow = loop.input;
+    const lines = await upcomingLines(inputNow, {
       after: pos - 1,
       before: pos + SCHEDULED_AHEAD_SEC,
     }).catch(() => []);
+    // 等读盘期间换源/停表了：旧片的预合成不能塞给新一场
+    if (gen !== null && loop.gen !== gen) return;
     for (const line of lines) {
       const key = `${line.from}|${line.at}|${line.text}`;
       if (scheduledKeys.has(key)) continue;
       scheduledKeys.add(key);
       try {
-        tts.scheduled({ at: line.at, text: line.text, input: loop.input, segment: line.from });
+        tts.scheduled({ at: line.at, text: line.text, input: inputNow, segment: line.from });
       } catch { /* 预合成广播失败不影响到点播放 */ }
     }
     // 只留最近一批：拖动进度条后旧 key 不会再命中，不能让 Set 无限长。
@@ -584,7 +589,8 @@ export function startWatchLoop({
     // 暂停中**不许**拿 cursor 把冻住的钟推走：用户按的是 ⏸，模型再调一次工具
     // 不等于"我要继续看"（那一下得由人按 ▶）。不定锚点，暂停期的位置就一直是冻结的那个。
     if (Number.isFinite(cursor) && !loop.paused) {
-      loop.anchor = makeAnchor({ pos: cursor, dur: loop.dur, status, updated: Date.now() }, Date.now());
+      const tResume = now();
+      loop.anchor = makeAnchor({ pos: cursor, dur: loop.dur, status, updated: tResume }, tResume);
     }
     syncPlayhead();
     note('resumed (same input + same batch plan)');
@@ -597,6 +603,9 @@ export function startWatchLoop({
 
   Object.assign(loop, {
     active: true,
+    // 每次新起一场都换代际：旧的 tick/build/transcribe 醒来后看到代数不对就自行退出，
+    // 否则它们会把旧片的 anchor / built / spoken 写进新片的状态里。
+    gen: (Number(loop.gen) || 0) + 1,
     ctx,
     sessionId,
     input,
@@ -660,9 +669,12 @@ export function startWatchLoop({
   });
 
   // 用户自报的 cursor 当作"刚刚刷新过的真值"，比任何外推都可信
+  const startedAt = now();
   loop.anchor = Number.isFinite(cursor)
-    ? makeAnchor({ pos: cursor, dur: null, status, updated: Date.now() })
+    ? makeAnchor({ pos: cursor, dur: null, status, updated: startedAt }, startedAt)
     : null;
+  const runGen = loop.gen;
+  const isStale = () => loop.gen !== runGen;
   // 新一场：哪怕还没有锚点也要先推一次 —— 适配器这时候问 `position()` 应该看到
   // `active: true / pos: null`（"在陪看，但位置还不知道"），而不是上一支片子的残留值。
   syncPlayhead();
@@ -673,7 +685,10 @@ export function startWatchLoop({
     try { appendWindowEvent({ type: 'control', action: 'resume', value: true }); } catch { /* 没窗口就算了 */ }
   }
 
-  void readLatency().then((st) => { loop.aheadSec = aheadSeconds(st); });
+  void readLatency().then((st) => {
+    if (isStale()) return;
+    loop.aheadSec = aheadSeconds(st);
+  });
 
   // 换一场就把"上一场说过的话"清干净：`busyUntil` 和"刚回过的位置"留着的话，
   // 新一场开头十几秒会被上一场的回话卡住（表现为"它不说话"，而且看不出原因）。
@@ -721,6 +736,7 @@ export function startWatchLoop({
   loop.ticker = ticker({
     everyMs: TICK_MS,
     tick: async () => {
+      if (isStale()) return;
       const tNow = now();
 
       // 窗口按钮（⏸/▶）先进来 —— 暂停期间其它都不跑，但**恢复**必须能被看见。
@@ -800,6 +816,7 @@ export function startWatchLoop({
       // 只在"位置本来就来自扩展"时走这条，别的来源（CDP / 用户给的 cursor）不掺和。
       if (loop.positionSource === 'bridge' && loop.anchor) {
         const s = await readPosBridge({ now: tNow }).catch(() => null);
+        if (isStale()) return;
         if (s && Number.isFinite(s.pos)) {
           // **换片/播完/大跳一律在这一拍判**。以前这三件事只写在 15 秒一次的探针里，
           // 而位置桥**每秒**都在报 —— 用户切了片子，要等到下一次探针（最多 15 秒）
@@ -835,6 +852,7 @@ export function startWatchLoop({
         // **唯一的来源**：浏览器调试端口里那个 <video>。
         // 不默认读 9222：这台机器上 WorkBuddy 自己就占着它，盲读会读到宿主的界面元素。
         const b = await readPositionOrNull(readBrowser, browserPort);
+        if (isStale()) return;
         if (b) {
           // 换片：判据和位置桥那条**同一份**（`sourceSwitched`）—— 两处各写一套，
           // 就会出现"扩展通道能认出来、调试端口认不出来"这种只在某些机器上复现的怪事。
@@ -874,6 +892,7 @@ export function startWatchLoop({
           loop.noSourceSince = loop.noSourceSince || tNow;
         }
         const st = await readLatency();
+        if (isStale()) return;
         loop.aheadSec = aheadSeconds(st);
       }
 
@@ -929,7 +948,7 @@ export function startWatchLoop({
       // ---- 预取：保证"当前段 + 后面的余量"里，还没建好的那一个有人在建。
       // 余量按时间算（默认 5 分钟），所以开头段短时会连着建 3、4 段，不是固定两段。
       // 一个时刻只建一个批次 —— 这台机器解码是 CPU 密集的，并行只会互相拖慢。
-      if (build && !loop.building) {
+      if (build && !loop.building && !isStale()) {
         const nowEst = estimate(loop.anchor, tNow);
         const idxNow = plan.indexAt(nowEst.pos);
         const winNow = windowAt(nowEst.pos);
@@ -938,20 +957,28 @@ export function startWatchLoop({
           .find((sg) => !loop.built.has(sg.from));
         if (next) {
           loop.buildingFrom = next.from;
-          loop.building = (async () => {
+          let task;
+          task = (async () => {
+            await Promise.resolve();          // 让 task 先落到 loop.building 上，finally 才能比对身份
+            if (isStale()) return;
             const t = Date.now();
             try {
               await build(next.from);
+              if (isStale()) return;          // 换源/停表后旧片的建图结果不能记到新片上
               loop.built.add(next.from);
               loop.lastBuildMs = Date.now() - t;
               note(`built ${Math.round(next.from)}s in ${((Date.now() - t) / 1000).toFixed(1)}s`);
             } catch (e) {
+              if (isStale()) return;
               note(`build ${Math.round(next.from)}s failed: ${String(e?.message ?? e).slice(0, 80)}`);
             } finally {
-              loop.building = null;
-              loop.buildingFrom = null;
+              if (!isStale() && loop.building === task) {
+                loop.building = null;
+                loop.buildingFrom = null;
+              }
             }
           })();
+          loop.building = task;
         }
       }
 
@@ -978,10 +1005,14 @@ export function startWatchLoop({
           });
         if (next) {
           loop.transcribingFrom = next.from;
-          loop.transcribing = (async () => {
+          let task;
+          task = (async () => {
+            await Promise.resolve();
+            if (isStale()) return;
             const t = Date.now();
             try {
               const r = await transcribe(next.from, next.to);
+              if (isStale()) return;
               if (!r?.ok) {
                 failTranscribe(next, r?.reason ?? 'failed', tNow);
                 return;
@@ -994,12 +1025,16 @@ export function startWatchLoop({
               loop.lastTranscript = { from: next.from, source: r.source, seconds: secs, lines: r.segments?.length ?? 0 };
               note(`transcribed ${Math.round(next.from)}s in ${secs}s (${r.source})`);
             } catch (e) {
+              if (isStale()) return;
               failTranscribe(next, String(e?.message ?? e), tNow);
             } finally {
-              loop.transcribing = null;
-              loop.transcribingFrom = null;
+              if (!isStale() && loop.transcribing === task) {
+                loop.transcribing = null;
+                loop.transcribingFrom = null;
+              }
             }
           })();
+          loop.transcribing = task;
         }
       }
 
@@ -1017,12 +1052,14 @@ export function startWatchLoop({
           if (loop.built.has(sg.from) || loop.buildingFrom === sg.from) continue;
           if (tNow - (loop.transcribedAt.get(sg.from) ?? tNow) < loop.feedLeadMs) continue;
           const got = await feedTranscript(sg.from, sg.to).catch(() => null);
+          if (isStale()) return;
           if (!got?.ok) continue;                 // 拿不到就下一拍再说（**不标记**，别把这句吞了）
           const w = await wakeWithRetry({
             // 这一条是**推消息进会话**，和 `wakeSignal` 同一类（不受 `wake:false` 影响）：
             // 台词先到就先送过去，不该因为"段末不打扰"而一声不响。
             ctx: loop.ctx, sessionId: loop.sessionId, wake: wakeSignal, note, text: got.text,
           });
+          if (isStale()) return;
           recordWake(w, { segment: sg.from });
           if (w?.ok) {
             loop.fedTranscript.add(sg.from);
@@ -1056,7 +1093,8 @@ export function startWatchLoop({
       // 位置不可信时别报：未知位置上算出来的"未来"可能是错的。
       {
         const scan = estimate(loop.anchor, tNow);
-        if (scan.confidence !== 'unknown') await announceScheduled(scan.pos);
+        if (scan.confidence !== 'unknown') await announceScheduled(scan.pos, runGen);
+        if (isStale()) return;
       }
 
       // ---- 台词库存检查：余量不足就**叫醒模型去写**（这是唯一该叫它的理由）
@@ -1070,6 +1108,7 @@ export function startWatchLoop({
           if (!seg) break;
           if (!(await hasLine(loop.input, seg.from).catch(() => false))) missing.push(seg);
         }
+        if (isStale()) return;
         if (missing.length > 0) {
           loop.refillAskedAt = tNow;
           const list = missing.map((m) => `${mmss(m.from)}–${mmss(m.to)}`).join('、');
@@ -1078,6 +1117,7 @@ export function startWatchLoop({
             text: `[一起看·补词] 台词库存不够了：${list} 还没有词（现在 ${mmss(estR.pos)}）。`
               + '先用 watch_together({ speakNow: true }) 看画面，再用 lines: [...] 补上。',
           });
+          if (isStale()) return;
           recordWake(w, { segment: missing[0].from });
           note(`refill-needed ${missing.map((m) => m.from).join(',')} → ${w?.ok ? 'ok' : w?.reason ?? 'failed'}`);
           return;
@@ -1128,6 +1168,7 @@ export function startWatchLoop({
             // meta: 顺带拿到"本该第几秒开口"，用来算这句迟到多久（statusOnly 里能看到）
             meta: true,
           }).catch(() => null);
+          if (isStale()) return;
           const line = due ? String(due.text ?? due) : null;
           if (line) {
             const delivered = speak({
@@ -1170,6 +1211,7 @@ export function startWatchLoop({
             text: `[一起看·高频] 现在 ${mmss(est.pos)}（这一段 ${mmss(seg.from)}–${mmss(seg.to)}）。`
               + '调 watch_together({ speakNow: true }) 拿当前画面，然后说一句。',
           });
+          if (isStale()) return;
           recordWake(w, { segment: seg.from });
           note(`speak-now ${Math.round(est.pos)}s → ${w?.ok ? 'ok' : w?.reason ?? 'failed'}`);
           return;
@@ -1214,19 +1256,21 @@ export function startWatchLoop({
       if (!r.speak) return;
       const seg = loop.segments.find((x) => x.from === r.segment);
 
-      loop.spoken.push(r.segment);
       // 有预设台词就直接给稿子：省掉"现场想"的那 2–4 秒，也省一次看图的 token
       // **念完就删**：取和删放一起，避免"取到了但没删"导致重看时同一句说两遍
       // 交付点（to - lead）通常早于这一段里最后几句的 at。只取已经到点的那句：
       // 否则第一句未来的词会被提前塞进叫醒文案，到点后槽里已经没了。
       const line = await consumeLine(loop.input, r.segment, { notAfter: r.pos })
         .catch(() => loadLine(loop.input, r.segment).catch(() => null));
+      if (isStale()) return;
+      loop.spoken.push(r.segment);
       const head = `[一起看] ${mmss(seg.from)}–${mmss(seg.to)} 该说话了`
         + `（用户大约看到 ${mmss(r.pos)}${r.confidence === 'extrapolated' ? '，按墙钟推算' : ''}）。`;
       const text = line
         ? `${head}\n你之前写好的那句：「${line}」\n直接说这句就行；觉得不对就调 watch_together 看一眼再改。`
         : `${head}\n调 watch_together 拿这一段的画面，然后只说一句。`;
       const w = await wake(loop.ctx, { sessionId: loop.sessionId, text });
+      if (isStale()) return;
       recordWake(w, { segment: r.segment });
       note(`wake ${r.segment}s (${r.confidence}) → ${w?.ok ? 'ok' : w?.reason ?? 'failed'}`);
     },

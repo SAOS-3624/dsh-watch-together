@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.11] - 2026-12-29
+
+### Fixed — 代码审计修复（聊天流竞态 / 循环代际 / 等待外推 / 窗口启动）
+
+- **`chat.jsonl` 跨进程消息丢失**：`makeChatWatcher` 的基线改为与 `offset` 来自同一份字节快照（只取 `statSync` 时的前 size 字节，半行回退到行首让 drain 整行补读）；此前先读基线后量长度的顺序会在两次 IO 之间把新追加的用户消息算进 `lastAt`，drain 因 `t <= lastAt` 永久跳过。
+- **悬浮窗解释器候选**：`spawn` 后 `child.pid` 为空立即判失败并尝试下一个候选（不再写空 pid 当成功），补 `error` 监听与 `errFd` 关闭。
+- **失败/关窗/暂停后循环被重新拉起**：`handler.js` 起钟条件增加 `r.ok !== false && !r.stopped && !r.paused`，不再单看 cursor。
+- **位置桥临时文件冲突**：`position-bridge.js` 临时文件改为 `pid+序号` 唯一命名，写失败清理，避免并发写互相截断/rename 抢跑。
+- **循环异步任务污染新一场**：`watch-loop.js` 引入代际 `gen` 与 `isStale()`，在 `readPosBridge/readPositionOrNull/readLatency/build/transcribe/announceScheduled/wake` 等异步点后校验；build/transcribe 以任务身份清理 `building/transcribing`；`spoken` 延后到 `consumeLine` 与代际检查之后登记，旧片结果不再写进换源/停表后的新场。
+- **等待循环外推平方加速**：`watch-run.js` 读不到浏览器位置时的兜底从最后一次真读数（无则起始 cursor）按墙钟线性外推，统一用 `leadEff` 算交付点；`waitForVideo` 支持 `signal` 取消并在 sleep 后检查，非法 `lead` 兜底。
+- 新增 `test/handler-loop.test.mjs`、`test/watch-loop-race.test.mjs`、`test/watch-wait-fixes.test.mjs`、`test/widget-spawn-fallback.test.mjs` 等回归用例。
+
+全量 386 项：382 pass / 0 fail / 4 skip。
+
 ## [0.3.10] - 2026-12-29
 
 ### Changed — 适配 DSH 0.4.0-rc.1；依赖 storyboard 抬到 `^0.10.0`
