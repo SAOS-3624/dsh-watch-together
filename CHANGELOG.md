@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.10] - 2026-12-29
+
+### Changed — 适配 DSH 0.4.0-rc.1；依赖 storyboard 抬到 `^0.10.0`
+
+- 核对 0.4.0-rc.1 契约（`defineTool` / `saveImage` / `session/event` / `webserver` 路由与
+  `index-inject` / `speechToText` / 服务键名与 `ctx.on` 选项）：无需改动运行时代码；
+  真实 0.4 web profile 加载与全量测试通过。
+- `dependencies.dsh-video-storyboard` 由 `^0.8.0` 抬到 `^0.10.0`（0.x 的 caret 不跨小版本；
+  `test/dep-contract.test.mjs` 一直因此失败，现已绿）。`pretest` 的 `sync-dep` 会把 0.10.0
+  同步进 `node_modules`。
+
+
 ## [0.3.9] - 2026-12-06
 
 ### Fixed — `watch.json` 的读写在长会话里会静默清空
